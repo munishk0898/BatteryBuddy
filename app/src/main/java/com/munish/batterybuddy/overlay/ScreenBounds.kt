@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.util.DisplayMetrics
+import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
 
@@ -49,10 +50,18 @@ class ScreenBounds {
             val statusH = dimen(context, "status_bar_height")
             insetTop = statusH
             val landscape = res.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            @Suppress("DEPRECATION")
+            val rotation = wm.defaultDisplay.rotation
             if (landscape) {
+                // Phones keep the nav bar on the physical bottom, which is on the left at 270 degrees.
                 insetBottom = 0
-                insetRight = navH
-                insetLeft = 0
+                if (rotation == Surface.ROTATION_270) {
+                    insetLeft = navH
+                    insetRight = 0
+                } else {
+                    insetRight = navH
+                    insetLeft = 0
+                }
             } else {
                 insetBottom = navH
                 insetRight = 0

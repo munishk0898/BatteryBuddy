@@ -33,9 +33,9 @@ enum class FrameId(val pose: Pose) {
     BOB(Pose(dy = 1)),
     BLINK(Pose(eyes = Eyes.CLOSED)),
     WALK1(Pose(lx = -1, rx = 1, liftR = 1)),
-    WALK2(Pose(dy = -1)),
+    WALK2(Pose(dy = -1, liftL = 1)),
     WALK3(Pose(lx = 1, rx = -1, liftL = 1)),
-    WALK4(Pose(dy = -1)),
+    WALK4(Pose(dy = -1, liftR = 1)),
     RUN1(Pose(Eyes.HAPPY, Mouth.OPEN, lx = -2, rx = 2, liftR = 1, dy = -1)),
     RUN2(Pose(Eyes.HAPPY, Mouth.OPEN, dy = -2, lx = -1, rx = 1, liftL = 1, liftR = 1)),
     RUN3(Pose(Eyes.HAPPY, Mouth.OPEN, lx = 2, rx = -2, liftL = 1, dy = -1)),
@@ -165,9 +165,15 @@ object Sprites {
         eyes(g, fx, ey, p.eyes, eye)
         mouth(g, fx, ey + 2, p.mouth, mouthC, tongue)
         if (cheek != 0) {
-            g[fx - 6, ey + 1] = cheek; g[fx - 5, ey + 1] = cheek
-            g[fx + 4, ey + 1] = cheek; g[fx + 5, ey + 1] = cheek
+            cheekPixel(g, fx - 6, ey + 1, cheek); cheekPixel(g, fx - 5, ey + 1, cheek)
+            cheekPixel(g, fx + 4, ey + 1, cheek); cheekPixel(g, fx + 5, ey + 1, cheek)
         }
+    }
+
+    /** Cheeks are only painted on the body so they never poke outside the outline. */
+    private fun cheekPixel(g: Grid, x: Int, y: Int, c: Int) {
+        val v = g[x, y]
+        if (v == BODY || v == SHADE) g[x, y] = c
     }
 
     private object VoltyArt : PetArt {
@@ -192,9 +198,9 @@ object Sprites {
             if (lx - 5 >= 1) {
                 g[lx - 1, ty] = SHADE
                 g[lx - 2, ty + 1] = SHADE
-                g.rect(lx - 4, ty, lx - 3, ty + 1, C6)
-                g[lx - 5, ty] = OUT
-                g[lx - 5, ty + 1] = OUT
+                g.rect(lx - 4, ty - 1, lx - 3, ty + 1, SHADE)
+                g[lx - 5, ty - 1] = C6
+                g[lx - 5, ty + 1] = C6
             }
             legs(g, p, by, 9, 15, SHADE)
             return top
@@ -204,7 +210,7 @@ object Sprites {
     private object MochiArt : PetArt {
         override fun draw(g: Grid, p: Pose): Int {
             val by = bodyBottom(p)
-            val wi = (18 * p.sx).roundToInt()
+            val wi = minOf(20, (18 * p.sx).roundToInt())
             val hi = maxOf(6, (13 * p.sy).roundToInt())
             val x0 = 13 - wi / 2
             val x1 = x0 + wi - 1
@@ -244,17 +250,21 @@ object Sprites {
         override fun draw(g: Grid, p: Pose): Int {
             val by = bodyBottom(p)
             val rx = 6.5f * p.sx
-            val ry = 8f * p.sy
+            val ry = 7f * p.sy
             val cy = by + 1 - ry
             g.ellipse(13f, cy, rx, ry, BODY)
             val top = g.firstRow(13)
             g.shade(BODY, SHADE)
-            // Two leaves on a stem
-            g[13, top - 1] = C6
-            g.rect(10, top - 2, 16, top - 2, C6)
-            g.rect(9, top - 3, 11, top - 3, C6); g.rect(15, top - 3, 17, top - 3, C6)
-            g.rect(16, top - 4, 17, top - 4, C6); g[9, top - 4] = C6
-            g[11, top - 3] = BODY; g[16, top - 3] = BODY
+            // A 2px stem with two diagonal leaves, kept inside the frame.
+            val b = maxOf(top, 6)
+            g[13, b - 1] = C6; g[13, b - 2] = C6
+            g[12, b - 3] = C6; g[11, b - 3] = C6
+            g[11, b - 4] = C6; g[10, b - 4] = C6; g[9, b - 4] = C6
+            g[9, b - 5] = C6; g[8, b - 5] = C6
+            g[14, b - 3] = C6; g[15, b - 3] = C6
+            g[15, b - 4] = C6; g[16, b - 4] = C6; g[17, b - 4] = C6
+            g[17, b - 5] = C6; g[18, b - 5] = C6
+            g[10, b - 4] = BODY; g[16, b - 4] = BODY
             face(g, 14, cy.toInt() + 1, p, EYE, OUT, C5, C5)
             legs(g, p, by, 9, 15, SHADE)
             return top
@@ -279,12 +289,12 @@ object Sprites {
             g.roundRect(hx0, hy0, hx1, hy1, 2, BODY)
             g.shade(BODY, SHADE)
             // Antenna with a battery-coloured light
-            g[13, hy0 - 1] = SHADE; g[13, hy0 - 2] = SHADE
-            g.rect(13, hy0 - 4, 14, hy0 - 3, C6)
+            g[13, hy0 - 1] = SHADE
+            g.rect(13, hy0 - 3, 14, hy0 - 2, C6)
             val vh = maxOf(2, (4 * p.sy).roundToInt())
             g.rect(8, hy0 + 2, 19, hy0 + 1 + vh, C5)
             eyes(g, 14, hy0 + vh, p.eyes, EYE)
-            mouth(g, 14, minOf(hy0 + vh + 3, hy1), p.mouth, OUT, C5)
+            mouth(g, 14, minOf(hy0 + vh + 3, hy1), p.mouth, OUT, C7)
             // Chest LED
             if (th >= 4) g.rect(12, ty0 + 1, 13, ty0 + 2, C6) else g.rect(12, ty0 + 1, 13, ty0 + 1, C6)
             val ad = if (p.lx < 0) -1 else if (p.lx > 0) 1 else 0
@@ -312,8 +322,13 @@ object SpriteCache {
         return sheets.getOrPut(key) { Sprites.build(kind, PetPalette.bucketColor(bucket)) }
     }
 
+    /** Drops every cached sheet except [keep]. */
     @Synchronized
-    fun trim() {
-        sheets.clear()
+    fun retainOnly(keep: Collection<SpriteSheet>) {
+        val it = sheets.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (keep.none { k -> k === e.value }) it.remove()
+        }
     }
 }

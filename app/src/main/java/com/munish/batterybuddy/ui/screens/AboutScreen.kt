@@ -59,7 +59,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
         }
         SectionCard("Permissions") {
             Text("Display over other apps: lets your pet walk on top of other apps.")
-            Text("Foreground service and notification: keeps the pet running and gives you a Hide button.")
+            Text("Foreground service and notification: keeps the pet running and gives you Snooze and Turn off buttons.")
             Text("Run at startup: only used if you turn on Start on boot.")
         }
         SectionCard("About") {

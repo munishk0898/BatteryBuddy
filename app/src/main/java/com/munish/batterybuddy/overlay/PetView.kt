@@ -3,10 +3,12 @@ package com.munish.batterybuddy.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import com.munish.batterybuddy.pet.Acc
 import com.munish.batterybuddy.pet.PetBrain
 import com.munish.batterybuddy.pet.PetRenderer
 import com.munish.batterybuddy.pet.SpriteSheet
@@ -20,6 +22,7 @@ class PetView(context: Context, val brain: PetBrain, private val listener: Liste
         fun onDragMove(view: PetView, x: Float, y: Float)
         fun onDragEnd(view: PetView, vx: Float, vy: Float)
         fun onTap(view: PetView)
+        fun onDoubleTap(view: PetView)
     }
 
     var sheet: SpriteSheet? = null
@@ -30,6 +33,37 @@ class PetView(context: Context, val brain: PetBrain, private val listener: Liste
     var winY = 0
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val doubleTapMs = ViewConfiguration.getDoubleTapTimeout().toLong()
+    private var lastTapAt = 0L
+    private var lastKey = Long.MIN_VALUE
+
+    /**
+     * Invalidates only when something visible changed. Accessory animation phases count only
+     * while that accessory is shown.
+     */
+    fun invalidateIfChanged() {
+        val r = brain.render
+        var key = r.frame.ordinal.toLong()
+        key = key * 2 + (if (r.facingLeft) 1 else 0)
+        key = key * 4 + r.orient.ordinal
+        key = key * 256 + (r.acc and 0xFF)
+        key = key * 4 + r.foodStage.coerceIn(0, 3)
+        key = key * 8 + (if (r.has(Acc.HEART)) (r.heart * 6f).toInt().coerceIn(0, 7) else 0)
+        key = key * 4 + (if (r.has(Acc.ZZZ)) (r.tick / 5) % 4 else 0)
+        key = key * 2 + (if (r.has(Acc.BOLT)) (r.tick / 5) % 2 else 0)
+        key = key * 2 + (if (r.has(Acc.SPARKLE)) (r.tick / 3) % 2 else 0)
+        key = key * 8 + (if (r.has(Acc.SWEAT)) (r.tick / 2) % 6 else 0)
+        if (key != lastKey) {
+            lastKey = key
+            invalidate()
+        }
+    }
+
+    /** Forces the next [invalidateIfChanged] to redraw (after a size or sheet change). */
+    fun forceRedraw() {
+        lastKey = Long.MIN_VALUE
+        invalidate()
+    }
     private var downRawX = 0f
     private var downRawY = 0f
     private var startX = 0
@@ -95,7 +129,14 @@ class PetView(context: Context, val brain: PetBrain, private val listener: Liste
 
     override fun performClick(): Boolean {
         super.performClick()
-        listener.onTap(this)
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTapAt <= doubleTapMs) {
+            lastTapAt = 0L
+            listener.onDoubleTap(this)
+        } else {
+            lastTapAt = now
+            listener.onTap(this)
+        }
         return true
     }
 
@@ -108,6 +149,10 @@ class PetView(context: Context, val brain: PetBrain, private val listener: Liste
     }
 
     override fun onDetachedFromWindow() {
+        if (dragging) {
+            dragging = false
+            listener.onDragEnd(this, 0f, 0f)
+        }
         tracker?.recycle()
         tracker = null
         super.onDetachedFromWindow()

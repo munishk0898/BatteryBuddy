@@ -19,6 +19,8 @@ object BadgeRenderer {
     private const val WHITE = 0xFFFFFFFF.toInt()
     private const val FACE_LIGHT = 0xFFFFF9DB.toInt()
     private const val EMPTY = 0xFF495057.toInt()
+    /** Outline and feature colour on the dark pill. */
+    private const val GREY = 0xFF868E96.toInt()
 
     private val FACE = arrayOf(
         "...#####...",
@@ -90,7 +92,7 @@ object BadgeRenderer {
     fun width(style: BadgeStyle, b: BatteryState): Float {
         val tw = PixelFont.width(text(b.level)) * textScale(style)
         val bolt = if (b.charging && style != BadgeStyle.DOT) 8f else 0f
-        return textX(style) + tw + bolt + 3f
+        return textX(style) + tw + bolt + 5f
     }
 
     fun draw(canvas: Canvas, style: BadgeStyle, b: BatteryState, sheet: SpriteSheet?, unit: Float) {
@@ -107,9 +109,9 @@ object BadgeRenderer {
 
         val mood = b.mood
         when (style) {
-            BadgeStyle.CLASSIC -> drawFace(canvas, 2f, 2f, mood, FACE_LIGHT, -1f, levelColor)
-            BadgeStyle.FACE_FILL -> drawFace(canvas, 2f, 2f, mood, levelColor, b.level / 100f, EMPTY)
-            BadgeStyle.HEART -> drawMask(canvas, HEART, 2f, 2.5f, levelColor, b.level / 100f)
+            BadgeStyle.CLASSIC -> drawFace(canvas, 2f, 2f, mood, FACE_LIGHT, -1f, levelColor, INK)
+            BadgeStyle.FACE_FILL -> drawFace(canvas, 2f, 2f, mood, levelColor, b.level / 100f, EMPTY, GREY)
+            BadgeStyle.HEART -> drawMask(canvas, HEART, 2f, 2.5f, levelColor, b.level / 100f, EMPTY, GREY)
             BadgeStyle.PET_HEAD -> if (sheet != null) {
                 src.set(2, 1, 24, 17)
                 rectF.set(1f, 0.5f, 23f, 16.5f)
@@ -131,13 +133,16 @@ object BadgeRenderer {
         val tx = textX(style)
         PixelFont.draw(canvas, str, tx, ty, scale, paint)
         if (b.charging && style != BadgeStyle.DOT) {
-            canvas.drawBitmap(Accessories.bolt, tx + PixelFont.width(str) * scale + 1f, (h - 9f) / 2f, paint)
+            val boltBmp = if (style == BadgeStyle.CLASSIC) Accessories.boltInk else Accessories.bolt
+            canvas.drawBitmap(boltBmp, tx + PixelFont.width(str) * scale + 1f, (h - 9f) / 2f, paint)
         }
         canvas.restore()
     }
 
-    private fun drawFace(canvas: Canvas, x: Float, y: Float, mood: Mood, fill: Int, level: Float, empty: Int) {
-        drawMask(canvas, FACE, x, y, fill, level, empty)
+    private fun drawFace(
+        canvas: Canvas, x: Float, y: Float, mood: Mood, fill: Int, level: Float, empty: Int, ink: Int,
+    ) {
+        drawMask(canvas, FACE, x, y, fill, level, empty, ink)
         val eyes = when (mood) {
             Mood.CHARGING, Mood.FULL -> EYES_HAPPY
             Mood.SLEEPY -> EYES_CLOSED
@@ -150,7 +155,7 @@ object BadgeRenderer {
             Mood.SLEEPY -> MOUTH_DOT
             Mood.HUNGRY -> MOUTH_FROWN
         }
-        paint.color = INK
+        paint.color = ink
         drawPixels(canvas, eyes, x, y)
         drawPixels(canvas, mouth, x, y)
     }
@@ -170,7 +175,7 @@ object BadgeRenderer {
      * bottom and the rest uses [empty]; a negative level fills everything.
      */
     private fun drawMask(
-        canvas: Canvas, mask: Array<String>, x: Float, y: Float, fill: Int, level: Float, empty: Int = EMPTY,
+        canvas: Canvas, mask: Array<String>, x: Float, y: Float, fill: Int, level: Float, empty: Int, ink: Int,
     ) {
         val rows = mask.size
         val cut = if (level < 0f) -1 else (rows - 1) - Math.round(level.coerceIn(0f, 1f) * (rows - 2))
@@ -180,7 +185,7 @@ object BadgeRenderer {
                 val ch = line[c]
                 if (ch == '.') continue
                 paint.color = when {
-                    ch == '#' -> INK
+                    ch == '#' -> ink
                     cut < 0 || r >= cut -> fill
                     else -> empty
                 }

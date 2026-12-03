@@ -4,29 +4,48 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # Weekly run keeps the cached signing key alive (GitHub drops caches unused for 7 days).
+    - cron: "17 3 * * 1"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-apk
   cancel-in-progress: true
 
 jobs:
-  build:
+  keep-key-alive:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Touch cached signing key
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bbkey
+          key: bb-signing-key-v1
+          lookup-only: true
 
-      - uses: actions/setup-java@v4
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Restore cached signing key
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bbkey
           key: bb-signing-key-v1
@@ -63,6 +82,17 @@ jobs:
           ./gradlew assembleRelease --stacktrace --no-daemon > build.log 2>&1
           code=$?
           set -e
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n1 || true)
+          if [ "$code" = "0" ] && [ -n "$APK" ]; then
+            AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n1)
+            "$AAPT2" dump permissions "$APK" | tee -a build.log
+            if "$AAPT2" dump permissions "$APK" | grep -qE "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)"; then
+              echo "OFFLINE CHECK FAILED: network permission found in APK" | tee -a build.log
+              code=99
+            else
+              echo "OFFLINE CHECK PASSED: no network permissions" | tee -a build.log
+            fi
+          fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           tail -n 120 build.log
 
@@ -70,25 +100,28 @@ jobs:
         if: always()
         env:
           CODE: ${{ steps.build.outputs.code }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p out
           if [ "$CODE" = "0" ]; then echo "SUCCESS" > out/STATUS; else echo "FAILED ($CODE)" > out/STATUS; fi
           echo "$GITHUB_SHA" > out/COMMIT
-          { grep -nE "^e: |error:|FAILURE|What went wrong|Exception" build.log | head -n 200; echo "----- tail -----"; tail -n 300 build.log; } > out/build-log.txt
+          { grep -nE "^e: |error:|FAILURE|What went wrong|Exception|OFFLINE CHECK" build.log | head -n 200; echo "----- tail -----"; tail -n 300 build.log; } > out/build-log.txt
           APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n1 || true)
-          if [ -n "$APK" ]; then cp "$APK" out/BatteryBuddy.apk; fi
+          if [ -n "$APK" ] && [ "$CODE" = "0" ]; then cp "$APK" out/BatteryBuddy.apk; fi
           cd out
           git init -q -b builds
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           git add -A
           git commit -q -m "Build for $GITHUB_SHA: $(cat STATUS)"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" builds
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push -f "https://github.com/${{ github.repository }}.git" builds
 
       - name: Publish GitHub release
         if: steps.build.outputs.code == '0'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete latest -y --cleanup-tag || true
-          gh release create latest out/BatteryBuddy.apk --title "BatteryBuddy latest" --notes "Built from $GITHUB_SHA" --target "$GITHUB_SHA"
+          gh release delete latest -y --cleanup-tag --repo "${{ github.repository }}" || true
+          gh release create latest out/BatteryBuddy.apk --repo "${{ github.repository }}" \
+            --title "BatteryBuddy latest" --notes "Built from $GITHUB_SHA" --target "$GITHUB_SHA"

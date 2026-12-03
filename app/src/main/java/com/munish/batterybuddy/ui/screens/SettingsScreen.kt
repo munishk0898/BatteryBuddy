@@ -51,14 +51,18 @@ fun SettingsScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier =
             }
             CommitSlider(
                 "Speed", settings.speed, 0.5f..2f, 5,
-                { "%.2fx".format(it) },
+                { if (kotlin.math.abs(it - 1f) < 0.01f) "Normal" else "%.2fx".format(it) },
             ) { v -> Prefs.edit(context) { putFloat(Prefs.SPEED, v) } }
             CommitSlider(
                 "Opacity", settings.opacity, 0.3f..1f, 6,
                 { "${(it * 100).roundToInt()}%" },
             ) { v -> Prefs.edit(context) { putFloat(Prefs.OPACITY, v) } }
-            Text("Frame rate", style = MaterialTheme.typography.bodyLarge)
-            ChipGroup(PetSettings.FPS_OPTIONS.toList(), settings.fps, { "$it fps" }) { v ->
+            Text("Animation smoothness", style = MaterialTheme.typography.bodyLarge)
+            ChipGroup(
+                PetSettings.FPS_OPTIONS.toList(),
+                settings.fps,
+                { PetSettings.FPS_LABELS[PetSettings.FPS_OPTIONS.indexOf(it).coerceAtLeast(0)] },
+            ) { v ->
                 Prefs.edit(context) { putInt(Prefs.FPS, v) }
             }
         }
@@ -75,7 +79,8 @@ fun SettingsScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier =
             }
             SwitchRow(
                 "Ghost mode",
-                "Touches pass through the pet. Opacity is capped at 80% so taps reach the app below.",
+                "Taps go through the pet to the app underneath. You can't drag or tap the pet while this is on. " +
+                    "Use Snooze in the notification, the Quick Settings tile or Turn off to get it out of the way.",
                 settings.ghost,
             ) { putBool(Prefs.GHOST, it) }
             SwitchRow("Hide in landscape", "Good for videos and games", settings.hideLandscape) {
@@ -92,13 +97,14 @@ fun SettingsScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier =
         }
 
         SectionCard("Look") {
+            Text("App colours (the pet is not affected)", style = MaterialTheme.typography.bodyLarge)
             ChipGroup(AppTheme.entries.toList(), settings.theme, { it.label }) { t ->
                 Prefs.edit(context) { putString(Prefs.THEME, t.name) }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SwitchRow(
                     "Wallpaper colours",
-                    "Use dynamic colour with the System theme",
+                    if (settings.theme == AppTheme.SYSTEM) "Use colours from your wallpaper" else "Only with the System theme",
                     settings.dynamicColor,
                     enabled = settings.theme == AppTheme.SYSTEM,
                 ) { putBool(Prefs.DYNAMIC, it) }
@@ -118,7 +124,9 @@ fun SettingsScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier =
             }
         }
 
-        Button(onClick = { Prefs.recall(context) }, modifier = Modifier.fillMaxWidth()) { Text("Recall pet") }
+        Button(onClick = { Prefs.recall(context) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Bring pet back on screen")
+        }
         OutlinedButton(onClick = onAbout, modifier = Modifier.fillMaxWidth()) { Text("About and privacy") }
     }
 }

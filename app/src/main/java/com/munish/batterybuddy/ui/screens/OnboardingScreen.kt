@@ -1,6 +1,9 @@
 package com.munish.batterybuddy.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -30,12 +33,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.munish.batterybuddy.data.Prefs
 import com.munish.batterybuddy.pet.Mood
 import com.munish.batterybuddy.pet.PetKind
 import com.munish.batterybuddy.ui.PetPreview
 import com.munish.batterybuddy.ui.SystemScreens
+import com.munish.batterybuddy.ui.setPetEnabled
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun OnboardingScreen(resumeCount: Int) {
@@ -49,9 +60,17 @@ fun OnboardingScreen(resumeCount: Int) {
         canOverlay = Settings.canDrawOverlays(context)
         notifOk = notifGranted()
     }
+    val activity = remember(context) { context.findActivity() }
+    var notifAsked by remember { mutableStateOf(Prefs.sp(context).getBoolean(Prefs.NOTIF_ASKED, false)) }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         notifOk = ok
+        notifAsked = true
+        Prefs.edit(context) { putBoolean(Prefs.NOTIF_ASKED, true) }
     }
+    // After a denial Android stops showing the dialog; then the only way is App info.
+    fun notifBlocked(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && notifAsked &&
+        activity != null &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -73,19 +92,28 @@ fun OnboardingScreen(resumeCount: Int) {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 SectionCard("2. Notification (optional)") {
-                    Text("Android shows a quiet notification while the pet is out. It has a Hide button.")
+                    Text("Android shows a quiet notification while the pet is out. It has Snooze and Turn off buttons.")
                     if (notifOk) {
                         Text("Allowed", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     } else {
-                        OutlinedButton(onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                            Text("Allow notification")
+                        if (notifBlocked()) {
+                            OutlinedButton(onClick = { SystemScreens.appDetails(context) }) {
+                                Text("Open App info")
+                            }
+                        } else {
+                            OutlinedButton(onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                                Text("Allow notification")
+                            }
                         }
                     }
                 }
             }
 
             SectionCard("Tip: keep it running") {
-                Text("Some phones stop background apps. If your pet disappears, set battery usage for BatteryBuddy to Unrestricted in App info.")
+                Text(
+                    "Some phones close apps to save battery. If your pet disappears, open App info, tap Battery usage, " +
+                        "choose Allow background activity (or Unrestricted), then lock BatteryBuddy in Recent apps.",
+                )
                 OutlinedButton(onClick = { SystemScreens.appDetails(context) }) { Text("Open app info") }
             }
 
@@ -94,7 +122,10 @@ fun OnboardingScreen(resumeCount: Int) {
             }
 
             Button(
-                onClick = { Prefs.edit(context) { putBoolean(Prefs.ONBOARDED, true) } },
+                onClick = {
+                    Prefs.edit(context) { putBoolean(Prefs.ONBOARDED, true) }
+                    if (Settings.canDrawOverlays(context)) setPetEnabled(context, true)
+                },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (canOverlay) "Let's go" else "Continue without overlay for now") }
         }

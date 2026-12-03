@@ -5,7 +5,8 @@
     <string name="channel_name">Pet on screen</string>
     <string name="channel_desc">Shown while your pet is on screen</string>
     <string name="notif_title">Your BatteryBuddy is out to play</string>
-    <string name="notif_text">Tap to open settings</string>
-    <string name="notif_hide">Hide</string>
+    <string name="notif_text">Tap to change pet or settings</string>
+    <string name="notif_hide">Turn off</string>
+    <string name="notif_snooze">Snooze 15 min</string>
     <string name="fgs_subtype">Shows an on-screen pixel pet overlay that reacts to the battery level</string>
 </resources>

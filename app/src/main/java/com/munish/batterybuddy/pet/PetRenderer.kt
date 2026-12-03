@@ -68,7 +68,11 @@ object PetRenderer {
         if (s.has(Acc.FOOD)) {
             canvas.drawBitmap(Accessories.food[s.foodStage.coerceIn(0, 2)], 21f, 22f, paint)
         }
-        if (s.has(Acc.CAP)) canvas.drawBitmap(Accessories.nightcap, OX + 8f, OY + head - 4f, paint)
+        if (s.has(Acc.CAP)) {
+            // Bolt Bot wears the cap on its antenna so the visor stays visible.
+            val capDy = if (sheet.kind == PetKind.BOLTBOT) -6f else -4f
+            canvas.drawBitmap(Accessories.nightcap, OX + 8f, OY + head + capDy, paint)
+        }
         if (s.has(Acc.SWEAT)) {
             val drop = (s.tick / 2) % 6
             canvas.drawBitmap(Accessories.sweat, OX + 19f, OY + head + 2f + drop, paint)
@@ -80,9 +84,9 @@ object PetRenderer {
         if (s.has(Acc.HEART)) canvas.drawBitmap(Accessories.heart, 12f, 6f * s.heart, paint)
         if (s.has(Acc.ZZZ)) {
             val phase = (s.tick / 5) % 4
-            if (phase > 0) canvas.drawBitmap(Accessories.zee, 19f, 10f, paint)
+            if (phase > 0) canvas.drawBitmap(Accessories.zee, 18f, 12f, paint)
             if (phase > 1) canvas.drawBitmap(Accessories.zee, 22f, 6f, paint)
-            if (phase > 2) canvas.drawBitmap(Accessories.zee, 25f, 2f, paint)
+            if (phase > 2) canvas.drawBitmap(Accessories.zee, 26f, 0f, paint)
         }
         if (s.has(Acc.BOLT) && (s.tick / 5) % 2 == 0) canvas.drawBitmap(Accessories.bolt, 1f, 1f, paint)
         if (s.has(Acc.SPARKLE)) {

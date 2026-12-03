@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,7 @@ import com.munish.batterybuddy.ui.rememberBatteryState
 fun BadgeScreen(settings: PetSettings, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val battery = rememberBatteryState()
+    val narrow = LocalConfiguration.current.screenWidthDp < 360
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -39,7 +41,7 @@ fun BadgeScreen(settings: PetSettings, modifier: Modifier = Modifier) {
         SectionCard(null) {
             SwitchRow(
                 "Battery badge",
-                "A small pill with a face and your battery percentage. Touches pass through it.",
+                "A small battery indicator on screen. Touches pass through it.",
                 settings.badgeOn,
             ) { on -> Prefs.edit(context) { putBoolean(Prefs.BADGE_ON, on) } }
         }
@@ -58,8 +60,16 @@ fun BadgeScreen(settings: PetSettings, modifier: Modifier = Modifier) {
                 ) {
                     RadioButton(selected = style == settings.badgeStyle, onClick = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(style.label, modifier = Modifier.weight(1f))
-                    BadgePreview(style, battery, settings.pet, Modifier.width(110.dp).height(30.dp))
+                    if (narrow) {
+                        // Small screens: label above the preview.
+                        Column(Modifier.weight(1f)) {
+                            Text(style.label)
+                            BadgePreview(style, battery, settings.pet, Modifier.width(110.dp).height(30.dp))
+                        }
+                    } else {
+                        Text(style.label, modifier = Modifier.weight(1f))
+                        BadgePreview(style, battery, settings.pet, Modifier.width(110.dp).height(30.dp))
+                    }
                 }
             }
         }

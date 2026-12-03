@@ -59,7 +59,7 @@ object PetPalette {
         )
         PetKind.BOLTBOT -> intArrayOf(
             0, 0xFF212529.toInt(), 0xFFADB5BD.toInt(), 0xFF6C757D.toInt(),
-            0xFFE7F5FF.toInt(), 0xFF22B8CF.toInt(), ledColor, 0,
+            0xFFE7F5FF.toInt(), 0xFF22B8CF.toInt(), ledColor, 0xFFFF8787.toInt(),
         )
     }
 }

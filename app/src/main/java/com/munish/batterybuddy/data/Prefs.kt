@@ -13,7 +13,7 @@ enum class BadgeStyle(val label: String) {
 }
 
 enum class BadgePosition(val label: String) {
-    FOLLOW("Follow pet"),
+    FOLLOW("Follow first pet"),
     TOP_LEFT("Top left"),
     TOP_RIGHT("Top right"),
     BOTTOM_LEFT("Bottom left"),
@@ -39,8 +39,8 @@ data class PetSettings(
     val wallClimb: Boolean = true,
     val ceiling: Boolean = true,
     val ghost: Boolean = false,
-    val hideLandscape: Boolean = false,
-    val startOnBoot: Boolean = false,
+    val hideLandscape: Boolean = true,
+    val startOnBoot: Boolean = true,
     val badgeOn: Boolean = false,
     val badgeStyle: BadgeStyle = BadgeStyle.CLASSIC,
     val badgePos: BadgePosition = BadgePosition.FOLLOW,
@@ -56,6 +56,7 @@ data class PetSettings(
         val SIZE_DP = floatArrayOf(2f, 2.5f, 3f, 4f)
         val SIZE_LABELS = arrayOf("S", "M", "L", "XL")
         val FPS_OPTIONS = intArrayOf(8, 10, 12)
+        val FPS_LABELS = arrayOf("Saver", "Normal", "Smooth")
     }
 }
 
@@ -83,6 +84,10 @@ object Prefs {
     const val DYNAMIC = "dynamic_color"
     const val ONBOARDED = "onboarded"
     const val RECALL = "recall_token"
+    /** User turned the pet on before granting the overlay permission. */
+    const val PENDING_ON = "pending_on"
+    /** The notification permission was requested at least once. */
+    const val NOTIF_ASKED = "notif_asked"
 
     fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)

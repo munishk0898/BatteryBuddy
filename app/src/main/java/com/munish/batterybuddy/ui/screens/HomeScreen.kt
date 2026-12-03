@@ -1,5 +1,6 @@
 package com.munish.batterybuddy.ui.screens
 
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,9 @@ fun HomeScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier = Mod
     val mood = battery.mood
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     LaunchedEffect(resumeCount) { canOverlay = Settings.canDrawOverlays(context) }
+    // In phone landscape keep the preview to at most 40% of the screen height.
+    val screenH = LocalConfiguration.current.screenHeightDp
+    val previewH = minOf(200, (screenH * 0.4f).toInt()).coerceAtLeast(80).dp
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -57,12 +62,12 @@ fun HomeScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier = Mod
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
+                    .height(previewH)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                PetPreview(settings.pet, mood, Modifier.size(180.dp), battery, settings.fps)
+                PetPreview(settings.pet, mood, Modifier.size(previewH - 20.dp), battery, settings.fps)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -114,7 +119,28 @@ fun HomeScreen(settings: PetSettings, resumeCount: Int, modifier: Modifier = Mod
                 onClick = { Prefs.recall(context) },
                 enabled = settings.enabled && canOverlay,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Recall pet") }
+            ) { Text("Bring pet back on screen") }
+            Text(
+                "Pet missing? Open this app to bring it back.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        SectionCard("Quick Settings tile") {
+            Text("Add the BatteryBuddy tile to Quick Settings to show or hide your pet fast.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                OutlinedButton(onClick = { TileHelper.requestAdd(context) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Add tile")
+                }
+            } else {
+                Text(
+                    "Swipe down twice from the top of the screen, tap the pencil (edit) button, " +
+                        "then drag the BatteryBuddy tile into your tiles.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

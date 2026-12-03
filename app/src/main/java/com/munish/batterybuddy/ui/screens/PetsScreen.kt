@@ -35,7 +35,7 @@ import com.munish.batterybuddy.ui.PetPreview
 fun PetsScreen(settings: PetSettings, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(160.dp),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

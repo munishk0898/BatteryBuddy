@@ -31,6 +31,7 @@ import com.munish.batterybuddy.pet.PreviewAnimator
 import com.munish.batterybuddy.pet.RenderState
 import com.munish.batterybuddy.pet.SpriteCache
 import kotlinx.coroutines.delay
+import kotlin.math.floor
 
 /** True while the activity is resumed, so previews stop animating in the background. */
 val LocalResumed = compositionLocalOf { true }
@@ -86,7 +87,9 @@ fun PetPreview(
             hot = battery?.hot == true,
             powerSave = battery?.powerSave == true,
         )
-        val unit = minOf(size.width, size.height) / PetRenderer.CELL
+        val raw = minOf(size.width, size.height) / PetRenderer.CELL
+        // Whole-pixel scale keeps every sprite pixel the same size.
+        val unit = if (raw >= 1f) floor(raw) else raw
         val ox = (size.width - unit * PetRenderer.CELL) / 2f
         val oy = (size.height - unit * PetRenderer.CELL) / 2f
         drawIntoCanvas { c ->
@@ -122,7 +125,8 @@ fun BadgePreview(style: BadgeStyle, battery: BatteryState, kind: PetKind, modifi
     Canvas(modifier) {
         val h = BadgeRenderer.height(style)
         val w = BadgeRenderer.width(style, battery)
-        val unit = minOf(size.height / h, size.width / w)
+        val raw = minOf(size.height / h, size.width / w)
+        val unit = if (raw >= 1f) floor(raw) else raw
         val ox = (size.width - w * unit) / 2f
         val oy = (size.height - h * unit) / 2f
         drawIntoCanvas { c ->

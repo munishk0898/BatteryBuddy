@@ -7,7 +7,7 @@ import kotlin.random.Random
  * screen pixels. [update] is called once per animation tick and fills [render].
  */
 class PetBrain(seed: Int) {
-    enum class Act { IDLE, WALK, RUN, SIT, SLEEP, YAWN, LIE, EAT, AIR, LAND, DRAG, CLIMB, CEILING }
+    enum class Act { IDLE, WALK, RUN, SIT, SLEEP, YAWN, LIE, EAT, AIR, LAND, DRAG, CLIMB, CEILING, PARKED }
 
     private val rnd = Random(seed)
     val render = RenderState()
@@ -31,7 +31,15 @@ class PetBrain(seed: Int) {
     var speed = 1f
     var allowThrow = true
     var wallClimb = true
+        set(value) {
+            field = value
+            if (!value && act == Act.CLIMB) letGo()
+        }
     var ceiling = true
+        set(value) {
+            field = value
+            if (!value && act == Act.CEILING) letGo()
+        }
     /** Small per-pet variation so several pets do not move in lockstep. */
     var personality = 1f
 
@@ -73,6 +81,10 @@ class PetBrain(seed: Int) {
             Act.CLIMB -> x = if (render.orient == Orient.LEFT_WALL) minX else maxX
             Act.CEILING -> y = minY
             Act.IDLE, Act.WALK, Act.RUN, Act.SIT, Act.SLEEP, Act.YAWN, Act.LIE, Act.EAT, Act.LAND -> y = maxY
+            Act.PARKED -> {
+                y = maxY
+                x = if (dir > 0) minX else maxX
+            }
             else -> Unit
         }
     }
@@ -95,6 +107,8 @@ class PetBrain(seed: Int) {
         if (newMood == mood) return
         val old = mood
         mood = newMood
+        if (old == Mood.FULL) hops = 0
+        if (act == Act.PARKED) return
         val urgent = newMood == Mood.HUNGRY || newMood == Mood.CHARGING || newMood == Mood.FULL ||
             old == Mood.HUNGRY || old == Mood.CHARGING
         if (!urgent) return
@@ -136,7 +150,8 @@ class PetBrain(seed: Int) {
         heartTime = 1.5f
         when (act) {
             Act.CLIMB, Act.CEILING -> letGo()
-            Act.LIE, Act.AIR, Act.DRAG -> Unit
+            Act.DRAG -> startAir(false)
+            Act.LIE, Act.AIR, Act.PARKED -> Unit
             else -> {
                 vy = -cell * 7f
                 vx = 0f
@@ -144,6 +159,37 @@ class PetBrain(seed: Int) {
             }
         }
     }
+
+    /** Double tap: tuck the pet against the nearest side edge and keep it still for a while. */
+    fun tuck(seconds: Float) {
+        heartTime = 0f
+        hops = 0
+        val left = (x - minX) < (maxX - x)
+        x = if (left) minX else maxX
+        y = maxY
+        vx = 0f
+        vy = 0f
+        // Face the middle of the screen.
+        dir = if (left) 1 else -1
+        render.orient = Orient.FLOOR
+        act = Act.PARKED
+        t = 0f
+        dur = seconds
+        happyIdle = false
+    }
+
+    /**
+     * How many ticks can be batched together while the pet is resting.
+     * 1 means animate every tick.
+     */
+    val idleBatch: Int
+        get() = if (heartTime > 0f) 1 else when (act) {
+            Act.SLEEP -> 5
+            Act.SIT, Act.LIE, Act.PARKED -> 2
+            else -> 1
+        }
+
+    val isDragging: Boolean get() = act == Act.DRAG
 
     fun recall(fraction: Float) {
         hops = 0
@@ -177,6 +223,7 @@ class PetBrain(seed: Int) {
         vy += g * dt
         x += vx * dt
         y += vy * dt
+        y = y.coerceIn(minY, maxY)
         val climbSpeed = cell * 6f
         if (x <= minX) {
             x = minX
@@ -283,7 +330,7 @@ class PetBrain(seed: Int) {
             Act.WALK -> FrameId.WALK[(tick / 2) % 4]
             Act.RUN -> FrameId.RUN[tick % 4]
             Act.CLIMB, Act.CEILING -> FrameId.WALK[(tick / 2) % 4]
-            Act.SIT -> if (blink) FrameId.SIT_BLINK else FrameId.SIT
+            Act.SIT, Act.PARKED -> if (blink) FrameId.SIT_BLINK else FrameId.SIT
             Act.SLEEP -> if ((tick / 10) % 2 == 0) FrameId.SLEEP1 else FrameId.SLEEP2
             Act.YAWN -> FrameId.YAWN
             Act.LIE -> if (blink) FrameId.LIE2 else FrameId.LIE1
@@ -363,6 +410,7 @@ class PetBrain(seed: Int) {
         act = Act.CLIMB
         render.orient = if (left) Orient.LEFT_WALL else Orient.RIGHT_WALL
         x = if (left) minX else maxX
+        y = y.coerceIn(minY, maxY)
         vx = 0f
         vy = 0f
         t = 0f

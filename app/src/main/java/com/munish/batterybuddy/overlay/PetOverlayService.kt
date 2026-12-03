@@ -78,12 +78,19 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     private var hidden = false
     private var ticking = false
     private var nextTick = 0L
-    private var tickCount = 0
+    private var pendingBatch = 1
+    private var lastPermissionCheck = 0L
+    private var density = 0f
     private val tickRunnable = Runnable { onTick() }
+
+    /** Snooze end time on the elapsedRealtime clock (counts deep sleep), or 0 when not snoozed. */
+    private var snoozeUntil = 0L
+    private val unsnoozeRunnable = Runnable { checkSnooze() }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            onBattery(BatteryState.from(intent, BatteryState.isPowerSave(context)))
+            // Power saver changes arrive on their own broadcast, so reuse the tracked value here.
+            onBattery(BatteryState.from(intent, battery.powerSave))
         }
     }
 
@@ -97,7 +104,11 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopTicking() }
-                Intent.ACTION_SCREEN_ON -> { screenOn = true; startTicking() }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    checkSnooze()
+                    startTicking()
+                }
             }
         }
     }
@@ -121,6 +132,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             stopSelf()
             return START_NOT_STICKY
         }
+
         if (!Settings.canDrawOverlays(this) || !Prefs.isEnabled(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -131,15 +143,26 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
                 return START_NOT_STICKY
             }
         }
+        if (intent?.action == ACTION_SNOOZE) snooze()
         return START_STICKY
     }
 
     private fun goForeground(): Boolean {
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         return try {
-            val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
             true
         } catch (e: Exception) {
+            // Still honour the startForegroundService contract with a bare notification before stopping.
+            try {
+                val minimal = NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_pet)
+                    .setSilent(true)
+                    .build()
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, minimal, type)
+            } catch (e2: Exception) {
+                // Nothing more can be done.
+            }
             false
         }
     }
@@ -163,11 +186,17 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             Intent(this, PetOverlayService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val snooze = PendingIntent.getService(
+            this, 2,
+            Intent(this, PetOverlayService::class.java).setAction(ACTION_SNOOZE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_pet)
             .setContentTitle(getString(R.string.notif_title))
             .setContentText(getString(R.string.notif_text))
             .setContentIntent(open)
+            .addAction(R.drawable.ic_stat_pet, getString(R.string.notif_snooze), snooze)
             .addAction(R.drawable.ic_stat_pet, getString(R.string.notif_hide), stop)
             .setOngoing(true)
             .setShowWhen(false)
@@ -214,6 +243,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         screenOn = pm?.isInteractive ?: true
 
         started = true
+        running = true
         computeUnit()
         bounds.update(windowCtx, wm)
         loadSheet()
@@ -225,6 +255,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     }
 
     override fun onDestroy() {
+        running = false
         stopTicking()
         handler.removeCallbacksAndMessages(null)
         if (started) {
@@ -253,13 +284,10 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_BACKGROUND) {
-            // Keep only the sheet in use.
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            // App screens are gone: keep only the sheet the overlay is drawing.
             val keep = sheet
-            SpriteCache.trim()
-            if (keep != null) sheet = SpriteCache.get(keep.kind, battery.bucket)
-            for (a in actors) a.view.sheet = sheet
-            badge?.sheet = sheet
+            SpriteCache.retainOnly(if (keep != null) listOf(keep) else emptyList())
         }
     }
 
@@ -275,23 +303,28 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     private fun refreshBounds() {
         if (!started) return
         bounds.update(windowCtx, wm)
-        applyBounds()
+        if (windowCtx.resources.displayMetrics.density != density) {
+            applySize()
+        } else {
+            applyBounds()
+        }
         applyVisibility()
     }
 
     // ---- Pets --------------------------------------------------------------------------------
 
     private fun computeUnit() {
-        val density = windowCtx.resources.displayMetrics.density
+        density = windowCtx.resources.displayMetrics.density
         unit = settings.dpPerPixel * density
         cellPx = ceil(PetRenderer.CELL * unit).toInt()
     }
 
     private fun loadSheet() {
         sheet = SpriteCache.get(settings.pet, battery.bucket)
-        for (a in actors) {
-            a.view.sheet = sheet
-            a.view.invalidate()
+        for (i in actors.indices) {
+            val v = actors[i].view
+            v.sheet = sheet
+            v.forceRedraw()
         }
         badge?.sheet = sheet
         badge?.invalidate()
@@ -306,8 +339,18 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         return f
     }
 
-    /** Ghost (pass-through) windows must stay at or below 0.8 alpha on Android 12+. */
-    private fun petAlpha(): Float = if (settings.ghost) min(settings.opacity, 0.8f) else settings.opacity
+    /**
+     * Android 12+ blocks touches when the combined opacity of untouchable overlays above the touch
+     * point is over 0.8. Ghost pets and the (always untouchable) badge can overlap, so keep each
+     * low enough that any overlap stays under that limit.
+     */
+    private fun petAlpha(): Float {
+        if (!settings.ghost) return settings.opacity
+        val cap = if (settings.count > 1) 0.35f else 0.5f
+        return min(settings.opacity, cap)
+    }
+
+    private fun badgeAlpha(): Float = min(settings.opacity, 0.5f)
 
     private fun newLayoutParams(w: Int, h: Int, flags: Int, alpha: Float): WindowManager.LayoutParams {
         val lp = WindowManager.LayoutParams(
@@ -404,7 +447,8 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     }
 
     private fun positionAll() {
-        for (a in actors) {
+        for (i in actors.indices) {
+            val a = actors[i]
             val nx = a.brain.x.roundToInt()
             val ny = a.brain.y.roundToInt()
             if (nx != a.lastX || ny != a.lastY) {
@@ -429,7 +473,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             if (a.attached) updateLayout(a.view, a.lp)
         }
         badgeLp?.let { lp ->
-            lp.alpha = min(settings.opacity, 0.8f)
+            lp.alpha = badgeAlpha()
             if (badgeAttached) badge?.let { updateLayout(it, lp) }
         }
     }
@@ -443,14 +487,14 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             setBrainBounds(a.brain)
             a.lastX = Int.MIN_VALUE
             if (a.attached) updateLayout(a.view, a.lp)
-            a.view.invalidate()
+            a.view.forceRedraw()
         }
         resizeBadge()
         positionAll()
     }
 
     private fun applyVisibility() {
-        val shouldHide = settings.hideLandscape && bounds.isLandscape
+        val shouldHide = (settings.hideLandscape && bounds.isLandscape) || snoozeUntil != 0L
         hidden = shouldHide
         if (shouldHide) {
             detachPets()
@@ -479,7 +523,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        badgeLp = newLayoutParams(v.widthPx, v.heightPx, flags, min(settings.opacity, 0.8f))
+        badgeLp = newLayoutParams(v.widthPx, v.heightPx, flags, badgeAlpha())
         badge = v
         positionBadge()
         if (!hidden) attachBadge()
@@ -571,11 +615,17 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         val old = battery
         battery = b
         if (!started) return
+        if (b.level == old.level && b.charging == old.charging && b.full == old.full && b.hot == old.hot &&
+            b.powerSave == old.powerSave && b.bucket == old.bucket
+        ) {
+            return
+        }
         if (old.bucket != b.bucket && settings.pet == PetKind.BOLTBOT) loadSheet()
-        for (a in actors) a.brain.setBattery(b.mood, b.charging, b.hot, b.powerSave)
-        badge?.let {
-            it.battery = b
-            it.sheet = sheet
+        for (i in actors.indices) actors[i].brain.setBattery(b.mood, b.charging, b.hot, b.powerSave)
+        val bv = badge
+        if (bv != null && (b.level != old.level || b.charging != old.charging || b.bucket != old.bucket)) {
+            bv.battery = b
+            bv.sheet = sheet
             resizeBadge()
             positionBadge()
         }
@@ -588,6 +638,16 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     private fun startTicking() {
         if (ticking || !started || !screenOn || hidden) return
         ticking = true
+        pendingBatch = 1
+        nextTick = SystemClock.uptimeMillis() + interval()
+        handler.postAtTime(tickRunnable, nextTick)
+    }
+
+    /** Ends a batched idle wait early so a touch gets an immediate response. */
+    private fun kick() {
+        if (!ticking || pendingBatch <= 1) return
+        handler.removeCallbacks(tickRunnable)
+        pendingBatch = 1
         nextTick = SystemClock.uptimeMillis() + interval()
         handler.postAtTime(tickRunnable, nextTick)
     }
@@ -599,32 +659,71 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun onTick() {
         if (!ticking) return
-        tickCount++
-        if (tickCount % (settings.fps * 5) == 0 && !Settings.canDrawOverlays(this)) {
-            // Permission was revoked: stop gracefully.
-            Prefs.setEnabled(this, false)
-            stopSelf()
-            return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPermissionCheck >= PERMISSION_CHECK_MS) {
+            lastPermissionCheck = now
+            if (!Settings.canDrawOverlays(this)) {
+                // Permission was revoked: stop gracefully.
+                Prefs.setEnabled(this, false)
+                stopSelf()
+                return
+            }
         }
         val dt = 1f / settings.fps
-        for (a in actors) {
-            a.brain.update(dt)
-            if (a.attached) a.view.invalidate()
+        val n = actors.size
+        for (i in 0 until n) {
+            val a = actors[i]
+            for (k in 0 until pendingBatch) a.brain.update(dt)
+            if (a.attached) a.view.invalidateIfChanged()
         }
         positionAll()
-        val step = interval()
+
+        // When every pet is resting, wake up less often and catch up in one go.
+        var batch = if (n == 0) 1 else Int.MAX_VALUE
+        for (i in 0 until n) {
+            val b = actors[i].brain
+            batch = if (b.isDragging) 1 else minOf(batch, b.idleBatch)
+        }
+        pendingBatch = batch.coerceIn(1, 5)
+        val step = interval() * pendingBatch
         nextTick += step
-        val now = SystemClock.uptimeMillis()
-        if (nextTick <= now) nextTick = now + step
+        val after = SystemClock.uptimeMillis()
+        if (nextTick <= after) nextTick = after + step
         handler.postAtTime(tickRunnable, nextTick)
+    }
+
+    // ---- Snooze ------------------------------------------------------------------------------
+
+    private fun snooze() {
+        snoozeUntil = SystemClock.elapsedRealtime() + SNOOZE_MS
+        handler.removeCallbacks(unsnoozeRunnable)
+        handler.postDelayed(unsnoozeRunnable, SNOOZE_MS)
+        applyVisibility()
+    }
+
+    /** Called by a timer and on screen-on, since the timer pauses during deep sleep. */
+    private fun checkSnooze() {
+        if (snoozeUntil == 0L || !started) return
+        val left = snoozeUntil - SystemClock.elapsedRealtime()
+        if (left > 0L) {
+            handler.removeCallbacks(unsnoozeRunnable)
+            handler.postDelayed(unsnoozeRunnable, left)
+            return
+        }
+        snoozeUntil = 0L
+        applyVisibility()
     }
 
     // ---- Drag and tap from PetView ------------------------------------------------------------
 
-    private fun actorFor(view: PetView): Actor? = actors.firstOrNull { it.view === view }
+    private fun actorFor(view: PetView): Actor? {
+        for (i in actors.indices) if (actors[i].view === view) return actors[i]
+        return null
+    }
 
     override fun onDragStart(view: PetView) {
         actorFor(view)?.brain?.startDrag()
+        kick()
     }
 
     override fun onDragMove(view: PetView, x: Float, y: Float) {
@@ -639,6 +738,13 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
 
     override fun onTap(view: PetView) {
         actorFor(view)?.brain?.tap()
+        kick()
+    }
+
+    override fun onDoubleTap(view: PetView) {
+        actorFor(view)?.brain?.tuck(TUCK_SECONDS)
+        positionAll()
+        kick()
     }
 
     // ---- Settings ----------------------------------------------------------------------------
@@ -663,7 +769,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         ) {
             for (a in actors) applyBrainOptions(a.brain)
         }
-        if (s.ghost != old.ghost || s.opacity != old.opacity) applyWindowStyle()
+        if (s.ghost != old.ghost || s.opacity != old.opacity || s.count != old.count) applyWindowStyle()
         if (s.fps != old.fps && ticking) {
             stopTicking()
             startTicking()
@@ -680,6 +786,15 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
 
     companion object {
         const val ACTION_STOP = "com.munish.batterybuddy.action.STOP"
+        const val ACTION_SNOOZE = "com.munish.batterybuddy.action.SNOOZE"
+        private const val SNOOZE_MS = 15 * 60 * 1000L
+        private const val PERMISSION_CHECK_MS = 30_000L
+        private const val TUCK_SECONDS = 600f
+
+        /** True while the service has its overlay set up. Only read on the main thread. */
+        @Volatile
+        var running = false
+            private set
         private const val CHANNEL_ID = "pet"
         private const val NOTIFICATION_ID = 7
 
@@ -694,11 +809,12 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             }
         }
 
+        /**
+         * Turns the pet off. The running service sees the preference change and stops itself, which
+         * avoids racing a pending startForegroundService call.
+         */
         fun stop(context: Context) {
-            try {
-                context.stopService(Intent(context, PetOverlayService::class.java))
-            } catch (e: Exception) {
-            }
+            Prefs.setEnabled(context, false)
         }
     }
 }

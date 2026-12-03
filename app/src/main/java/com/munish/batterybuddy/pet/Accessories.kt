@@ -17,7 +17,7 @@ object PixelFont {
         '7' to "111001010010010",
         '8' to "111101111101111",
         '9' to "111101111001111",
-        '%' to "101001010100101",
+        '%' to "100001010100001",
         'F' to "111100110100100",
         'E' to "111100110100111",
         'D' to "110101101101110",
@@ -63,6 +63,14 @@ object Accessories {
         make(
             arrayOf(".RR.RR.", "RWRRRRR", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."),
             "RW", intArrayOf(c(0xFF5C1A2B), c(0xFFFF6B81), c(0xFFFFFFFF)),
+        )
+    }
+
+    /** Bolt in dark ink without an outline, for use on bright backgrounds. */
+    val boltInk: Bitmap by lazy {
+        make(
+            arrayOf("...YY", "..YY.", ".YYYY", "YYYY.", "..YY.", ".YY..", ".Y..."),
+            "Y", intArrayOf(0, c(0xFF1A1A1A)),
         )
     }
 
