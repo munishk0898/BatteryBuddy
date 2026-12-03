@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.BB_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.BB_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/bb.jks"
+            echo "BB_KEYSTORE_PATH=$RUNNER_TEMP/bb.jks" >> "$GITHUB_ENV"
+            echo "BB_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "BB_KEY_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "BB_KEY_ALIAS=batterybuddy" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build release APK
+        id: build
+        run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew assembleRelease --stacktrace --no-daemon > build.log 2>&1
+          code=$?
+          set -e
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          tail -n 120 build.log
+
+      - name: Publish result to builds branch
+        if: always()
+        env:
+          CODE: ${{ steps.build.outputs.code }}
+        run: |
+          mkdir -p out
+          if [ "$CODE" = "0" ]; then echo "SUCCESS" > out/STATUS; else echo "FAILED ($CODE)" > out/STATUS; fi
+          echo "$GITHUB_SHA" > out/COMMIT
+          { grep -nE "^e: |error:|FAILURE|What went wrong|Exception" build.log | head -n 200; echo "----- tail -----"; tail -n 300 build.log; } > out/build-log.txt
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n1 || true)
+          if [ -n "$APK" ]; then cp "$APK" out/BatteryBuddy.apk; fi
+          cd out
+          git init -q -b builds
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Build for $GITHUB_SHA: $(cat STATUS)"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" builds
+
+      - name: Publish GitHub release
+        if: steps.build.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest out/BatteryBuddy.apk --title "BatteryBuddy latest" --notes "Built from $GITHUB_SHA" --target "$GITHUB_SHA"
