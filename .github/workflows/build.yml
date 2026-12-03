@@ -25,6 +25,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore cached signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.bbkey
+          key: bb-signing-key-v1
+
       - name: Prepare signing key
         env:
           KS_B64: ${{ secrets.BB_KEYSTORE_B64 }}
@@ -32,11 +38,22 @@ jobs:
         run: |
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/bb.jks"
-            echo "BB_KEYSTORE_PATH=$RUNNER_TEMP/bb.jks" >> "$GITHUB_ENV"
-            echo "BB_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
-            echo "BB_KEY_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
-            echo "BB_KEY_ALIAS=batterybuddy" >> "$GITHUB_ENV"
+            KS="$RUNNER_TEMP/bb.jks"; PASS="$KS_PASS"
+          else
+            mkdir -p ~/.bbkey
+            if [ ! -f ~/.bbkey/bb.jks ]; then
+              PASS=$(openssl rand -hex 16)
+              echo "$PASS" > ~/.bbkey/pass
+              keytool -genkeypair -keystore ~/.bbkey/bb.jks -alias batterybuddy -keyalg RSA -keysize 2048 \
+                -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=BatteryBuddy, O=Personal, C=IN"
+            fi
+            KS=~/.bbkey/bb.jks; PASS=$(cat ~/.bbkey/pass)
           fi
+          echo "::add-mask::$PASS"
+          echo "BB_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+          echo "BB_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          echo "BB_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          echo "BB_KEY_ALIAS=batterybuddy" >> "$GITHUB_ENV"
 
       - name: Build release APK
         id: build
