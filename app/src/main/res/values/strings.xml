@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BatteryBuddy</string>
+    <string name="tile_label">BatteryBuddy</string>
+    <string name="channel_name">Pet on screen</string>
+    <string name="channel_desc">Shown while your pet is on screen</string>
+    <string name="notif_title">Your BatteryBuddy is out to play</string>
+    <string name="notif_text">Tap to open settings</string>
+    <string name="notif_hide">Hide</string>
+    <string name="fgs_subtype">Shows an on-screen pixel pet overlay that reacts to the battery level</string>
+</resources>

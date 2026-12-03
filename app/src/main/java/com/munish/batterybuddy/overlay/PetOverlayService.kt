@@ -1,0 +1,704 @@
+package com.munish.batterybuddy.overlay
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.munish.batterybuddy.MainActivity
+import com.munish.batterybuddy.R
+import com.munish.batterybuddy.battery.BatteryState
+import com.munish.batterybuddy.data.BadgePosition
+import com.munish.batterybuddy.data.PetSettings
+import com.munish.batterybuddy.data.Prefs
+import com.munish.batterybuddy.pet.PetBrain
+import com.munish.batterybuddy.pet.PetKind
+import com.munish.batterybuddy.pet.PetRenderer
+import com.munish.batterybuddy.pet.SpriteCache
+import com.munish.batterybuddy.pet.SpriteSheet
+import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Foreground service that owns the overlay windows, the battery listener and the animation tick.
+ * It reads settings from SharedPreferences and applies changes live.
+ */
+class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeListener, PetView.Listener {
+
+    private class Actor(val brain: PetBrain, val view: PetView, val lp: WindowManager.LayoutParams) {
+        var attached = false
+        var lastX = Int.MIN_VALUE
+        var lastY = Int.MIN_VALUE
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var windowCtx: Context
+    private lateinit var wm: WindowManager
+    private lateinit var sp: SharedPreferences
+    private var settings = PetSettings()
+
+    private val actors = ArrayList<Actor>()
+    private var badge: BadgeView? = null
+    private var badgeLp: WindowManager.LayoutParams? = null
+    private var badgeAttached = false
+
+    private val bounds = ScreenBounds()
+    private var battery = BatteryState()
+    private var sheet: SpriteSheet? = null
+    private var unit = 1f
+    private var cellPx = 32
+
+    private var started = false
+    private var screenOn = true
+    private var hidden = false
+    private var ticking = false
+    private var nextTick = 0L
+    private var tickCount = 0
+    private val tickRunnable = Runnable { onTick() }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            onBattery(BatteryState.from(intent, BatteryState.isPowerSave(context)))
+        }
+    }
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            onBattery(battery.copy(powerSave = BatteryState.isPowerSave(context)))
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopTicking() }
+                Intent.ACTION_SCREEN_ON -> { screenOn = true; startTicking() }
+            }
+        }
+    }
+
+    private val windowCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) = scheduleBoundsUpdate()
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!goForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP) {
+            Prefs.setEnabled(this, false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!Settings.canDrawOverlays(this) || !Prefs.isEnabled(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!started) {
+            if (!setUp()) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun goForeground(): Boolean {
+        return try {
+            val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val nm = NotificationManagerCompat.from(this)
+        nm.createNotificationChannel(
+            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+                .setName(getString(R.string.channel_name))
+                .setDescription(getString(R.string.channel_desc))
+                .setShowBadge(false)
+                .build(),
+        )
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1,
+            Intent(this, PetOverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_pet)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
+            .setContentIntent(open)
+            .addAction(R.drawable.ic_stat_pet, getString(R.string.notif_hide), stop)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+
+    private fun setUp(): Boolean {
+        windowCtx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val dm = getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                createDisplayContext(display)
+                    .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+            } else {
+                this
+            }
+        } else {
+            this
+        }
+        wm = windowCtx.getSystemService(WindowManager::class.java) ?: return false
+        if (windowCtx !== this) windowCtx.registerComponentCallbacks(windowCallbacks)
+
+        sp = Prefs.sp(this)
+        settings = Prefs.read(sp)
+        sp.registerOnSharedPreferenceChangeListener(this)
+
+        val sticky = ContextCompat.registerReceiver(
+            this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        battery = BatteryState.from(sticky, BatteryState.isPowerSave(this))
+        ContextCompat.registerReceiver(
+            this, powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(this, screenReceiver, screenFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        screenOn = pm?.isInteractive ?: true
+
+        started = true
+        computeUnit()
+        bounds.update(windowCtx, wm)
+        loadSheet()
+        rebuildPets()
+        rebuildBadge()
+        applyVisibility()
+        startTicking()
+        return true
+    }
+
+    override fun onDestroy() {
+        stopTicking()
+        handler.removeCallbacksAndMessages(null)
+        if (started) {
+            started = false
+            sp.unregisterOnSharedPreferenceChangeListener(this)
+            safeUnregister(batteryReceiver)
+            safeUnregister(powerReceiver)
+            safeUnregister(screenReceiver)
+            if (windowCtx !== this) {
+                try { windowCtx.unregisterComponentCallbacks(windowCallbacks) } catch (e: Exception) { }
+            }
+            removeAllPets()
+            removeBadge()
+        }
+        super.onDestroy()
+    }
+
+    private fun safeUnregister(r: BroadcastReceiver) {
+        try { unregisterReceiver(r) } catch (e: Exception) { }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        scheduleBoundsUpdate()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            // Keep only the sheet in use.
+            val keep = sheet
+            SpriteCache.trim()
+            if (keep != null) sheet = SpriteCache.get(keep.kind, battery.bucket)
+            for (a in actors) a.view.sheet = sheet
+            badge?.sheet = sheet
+        }
+    }
+
+    private val boundsRunnable = Runnable { refreshBounds() }
+
+    private fun scheduleBoundsUpdate() {
+        if (!started) return
+        handler.removeCallbacks(boundsRunnable)
+        handler.post(boundsRunnable)
+        handler.postDelayed(boundsRunnable, 400)
+    }
+
+    private fun refreshBounds() {
+        if (!started) return
+        bounds.update(windowCtx, wm)
+        applyBounds()
+        applyVisibility()
+    }
+
+    // ---- Pets --------------------------------------------------------------------------------
+
+    private fun computeUnit() {
+        val density = windowCtx.resources.displayMetrics.density
+        unit = settings.dpPerPixel * density
+        cellPx = ceil(PetRenderer.CELL * unit).toInt()
+    }
+
+    private fun loadSheet() {
+        sheet = SpriteCache.get(settings.pet, battery.bucket)
+        for (a in actors) {
+            a.view.sheet = sheet
+            a.view.invalidate()
+        }
+        badge?.sheet = sheet
+        badge?.invalidate()
+    }
+
+    private fun overlayFlags(): Int {
+        var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (settings.ghost) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return f
+    }
+
+    /** Ghost (pass-through) windows must stay at or below 0.8 alpha on Android 12+. */
+    private fun petAlpha(): Float = if (settings.ghost) min(settings.opacity, 0.8f) else settings.opacity
+
+    private fun newLayoutParams(w: Int, h: Int, flags: Int, alpha: Float): WindowManager.LayoutParams {
+        val lp = WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.alpha = alpha
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        lp.title = "BatteryBuddy"
+        return lp
+    }
+
+    private fun rebuildPets() {
+        removeAllPets()
+        actors.clear()
+        val n = settings.count
+        for (i in 0 until n) {
+            val brain = PetBrain(SystemClock.uptimeMillis().toInt() + i * 7919)
+            brain.personality = 1f - 0.12f * i
+            applyBrainOptions(brain)
+            val view = PetView(windowCtx, brain, this)
+            view.sheet = sheet
+            view.unit = unit
+            val lp = newLayoutParams(cellPx, cellPx, overlayFlags(), petAlpha())
+            val actor = Actor(brain, view, lp)
+            actors.add(actor)
+            setBrainBounds(brain)
+            brain.setBattery(battery.mood, battery.charging, battery.hot, battery.powerSave)
+            brain.spawn((i + 1f) / (n + 1f))
+            lp.x = brain.x.roundToInt()
+            lp.y = brain.y.roundToInt()
+            view.winX = lp.x
+            view.winY = lp.y
+        }
+    }
+
+    private fun applyBrainOptions(b: PetBrain) {
+        b.speed = settings.speed
+        b.allowThrow = settings.allowThrow
+        b.wallClimb = settings.wallClimb
+        b.ceiling = settings.ceiling
+    }
+
+    private fun setBrainBounds(b: PetBrain) {
+        val minX = bounds.insetLeft.toFloat()
+        val maxX = (bounds.width - bounds.insetRight - cellPx).toFloat()
+        val maxY = (bounds.height - bounds.insetBottom - cellPx).toFloat()
+        b.setBounds(minX, 0f, maxX, maxY, cellPx.toFloat())
+    }
+
+    private fun applyBounds() {
+        for (a in actors) setBrainBounds(a.brain)
+        positionAll()
+    }
+
+    private fun attachPets() {
+        for (a in actors) {
+            if (a.attached) continue
+            try {
+                wm.addView(a.view, a.lp)
+                a.attached = true
+                a.lastX = a.lp.x
+                a.lastY = a.lp.y
+            } catch (e: Exception) {
+                // BadTokenException or permission revoked
+                a.attached = false
+            }
+        }
+        if (actors.isNotEmpty() && actors.none { it.attached } && !Settings.canDrawOverlays(this)) {
+            Prefs.setEnabled(this, false)
+            stopSelf()
+        }
+    }
+
+    private fun detachPets() {
+        for (a in actors) {
+            if (!a.attached) continue
+            try { wm.removeViewImmediate(a.view) } catch (e: Exception) { }
+            a.attached = false
+        }
+    }
+
+    private fun removeAllPets() {
+        detachPets()
+    }
+
+    private fun updateLayout(view: View, lp: WindowManager.LayoutParams) {
+        try { wm.updateViewLayout(view, lp) } catch (e: Exception) { }
+    }
+
+    private fun positionAll() {
+        for (a in actors) {
+            val nx = a.brain.x.roundToInt()
+            val ny = a.brain.y.roundToInt()
+            if (nx != a.lastX || ny != a.lastY) {
+                a.lp.x = nx
+                a.lp.y = ny
+                a.view.winX = nx
+                a.view.winY = ny
+                a.lastX = nx
+                a.lastY = ny
+                if (a.attached) updateLayout(a.view, a.lp)
+            }
+        }
+        positionBadge()
+    }
+
+    private fun applyWindowStyle() {
+        val flags = overlayFlags()
+        val alpha = petAlpha()
+        for (a in actors) {
+            a.lp.flags = flags
+            a.lp.alpha = alpha
+            if (a.attached) updateLayout(a.view, a.lp)
+        }
+        badgeLp?.let { lp ->
+            lp.alpha = min(settings.opacity, 0.8f)
+            if (badgeAttached) badge?.let { updateLayout(it, lp) }
+        }
+    }
+
+    private fun applySize() {
+        computeUnit()
+        for (a in actors) {
+            a.view.unit = unit
+            a.lp.width = cellPx
+            a.lp.height = cellPx
+            setBrainBounds(a.brain)
+            a.lastX = Int.MIN_VALUE
+            if (a.attached) updateLayout(a.view, a.lp)
+            a.view.invalidate()
+        }
+        resizeBadge()
+        positionAll()
+    }
+
+    private fun applyVisibility() {
+        val shouldHide = settings.hideLandscape && bounds.isLandscape
+        hidden = shouldHide
+        if (shouldHide) {
+            detachPets()
+            detachBadge()
+            stopTicking()
+        } else {
+            attachPets()
+            attachBadge()
+            startTicking()
+        }
+    }
+
+    // ---- Badge -------------------------------------------------------------------------------
+
+    private fun badgeUnit(): Float = 1.6f * windowCtx.resources.displayMetrics.density
+
+    private fun rebuildBadge() {
+        removeBadge()
+        if (!settings.badgeOn) return
+        val v = BadgeView(windowCtx)
+        v.style = settings.badgeStyle
+        v.battery = battery
+        v.sheet = sheet
+        v.unit = badgeUnit()
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        badgeLp = newLayoutParams(v.widthPx, v.heightPx, flags, min(settings.opacity, 0.8f))
+        badge = v
+        positionBadge()
+        if (!hidden) attachBadge()
+    }
+
+    private fun attachBadge() {
+        val v = badge ?: return
+        val lp = badgeLp ?: return
+        if (badgeAttached) return
+        try {
+            wm.addView(v, lp)
+            badgeAttached = true
+        } catch (e: Exception) {
+            badgeAttached = false
+        }
+    }
+
+    private fun detachBadge() {
+        val v = badge ?: return
+        if (!badgeAttached) return
+        try { wm.removeViewImmediate(v) } catch (e: Exception) { }
+        badgeAttached = false
+    }
+
+    private fun removeBadge() {
+        detachBadge()
+        badge = null
+        badgeLp = null
+    }
+
+    private fun resizeBadge() {
+        val v = badge ?: return
+        val lp = badgeLp ?: return
+        v.unit = badgeUnit()
+        val w = v.widthPx
+        val h = v.heightPx
+        if (w != lp.width || h != lp.height) {
+            lp.width = w
+            lp.height = h
+            if (badgeAttached) updateLayout(v, lp)
+        }
+        v.invalidate()
+    }
+
+    private fun positionBadge() {
+        val v = badge ?: return
+        val lp = badgeLp ?: return
+        val density = windowCtx.resources.displayMetrics.density
+        val margin = (8 * density).roundToInt()
+        val w = lp.width
+        val h = lp.height
+        var nx: Int
+        var ny: Int
+        when (settings.badgePos) {
+            BadgePosition.FOLLOW -> {
+                val a = actors.firstOrNull() ?: return
+                nx = a.lp.x + cellPx / 2 - w / 2
+                ny = if (a.brain.onCeiling) a.lp.y + cellPx else a.lp.y + (6 * unit).roundToInt() - h
+            }
+            BadgePosition.TOP_LEFT -> {
+                nx = bounds.insetLeft + margin
+                ny = bounds.insetTop + margin
+            }
+            BadgePosition.TOP_RIGHT -> {
+                nx = bounds.width - bounds.insetRight - margin - w
+                ny = bounds.insetTop + margin
+            }
+            BadgePosition.BOTTOM_LEFT -> {
+                nx = bounds.insetLeft + margin
+                ny = bounds.height - bounds.insetBottom - margin - h
+            }
+            BadgePosition.BOTTOM_RIGHT -> {
+                nx = bounds.width - bounds.insetRight - margin - w
+                ny = bounds.height - bounds.insetBottom - margin - h
+            }
+        }
+        nx = nx.coerceIn(0, maxOf(0, bounds.width - w))
+        ny = ny.coerceIn(0, maxOf(0, bounds.height - h))
+        if (nx != lp.x || ny != lp.y) {
+            lp.x = nx
+            lp.y = ny
+            if (badgeAttached) updateLayout(v, lp)
+        }
+    }
+
+    // ---- Battery -----------------------------------------------------------------------------
+
+    private fun onBattery(b: BatteryState) {
+        val old = battery
+        battery = b
+        if (!started) return
+        if (old.bucket != b.bucket && settings.pet == PetKind.BOLTBOT) loadSheet()
+        for (a in actors) a.brain.setBattery(b.mood, b.charging, b.hot, b.powerSave)
+        badge?.let {
+            it.battery = b
+            it.sheet = sheet
+            resizeBadge()
+            positionBadge()
+        }
+    }
+
+    // ---- Tick --------------------------------------------------------------------------------
+
+    private fun interval(): Long = (1000L / settings.fps).coerceAtLeast(16L)
+
+    private fun startTicking() {
+        if (ticking || !started || !screenOn || hidden) return
+        ticking = true
+        nextTick = SystemClock.uptimeMillis() + interval()
+        handler.postAtTime(tickRunnable, nextTick)
+    }
+
+    private fun stopTicking() {
+        ticking = false
+        handler.removeCallbacks(tickRunnable)
+    }
+
+    private fun onTick() {
+        if (!ticking) return
+        tickCount++
+        if (tickCount % (settings.fps * 5) == 0 && !Settings.canDrawOverlays(this)) {
+            // Permission was revoked: stop gracefully.
+            Prefs.setEnabled(this, false)
+            stopSelf()
+            return
+        }
+        val dt = 1f / settings.fps
+        for (a in actors) {
+            a.brain.update(dt)
+            if (a.attached) a.view.invalidate()
+        }
+        positionAll()
+        val step = interval()
+        nextTick += step
+        val now = SystemClock.uptimeMillis()
+        if (nextTick <= now) nextTick = now + step
+        handler.postAtTime(tickRunnable, nextTick)
+    }
+
+    // ---- Drag and tap from PetView ------------------------------------------------------------
+
+    private fun actorFor(view: PetView): Actor? = actors.firstOrNull { it.view === view }
+
+    override fun onDragStart(view: PetView) {
+        actorFor(view)?.brain?.startDrag()
+    }
+
+    override fun onDragMove(view: PetView, x: Float, y: Float) {
+        val a = actorFor(view) ?: return
+        a.brain.dragTo(x, y)
+        positionAll()
+    }
+
+    override fun onDragEnd(view: PetView, vx: Float, vy: Float) {
+        actorFor(view)?.brain?.release(vx, vy)
+    }
+
+    override fun onTap(view: PetView) {
+        actorFor(view)?.brain?.tap()
+    }
+
+    // ---- Settings ----------------------------------------------------------------------------
+
+    override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
+        if (!started) return
+        val old = settings
+        val s = Prefs.read(sp)
+        settings = s
+        if (!s.enabled) {
+            stopSelf()
+            return
+        }
+        if (s.pet != old.pet) loadSheet()
+        if (s.count != old.count) {
+            rebuildPets()
+            if (!hidden) attachPets()
+        }
+        if (s.size != old.size) applySize()
+        if (s.speed != old.speed || s.allowThrow != old.allowThrow || s.wallClimb != old.wallClimb ||
+            s.ceiling != old.ceiling
+        ) {
+            for (a in actors) applyBrainOptions(a.brain)
+        }
+        if (s.ghost != old.ghost || s.opacity != old.opacity) applyWindowStyle()
+        if (s.fps != old.fps && ticking) {
+            stopTicking()
+            startTicking()
+        }
+        if (s.badgeOn != old.badgeOn || s.badgeStyle != old.badgeStyle) rebuildBadge()
+        if (s.badgePos != old.badgePos) positionBadge()
+        if (s.hideLandscape != old.hideLandscape) applyVisibility()
+        if (s.recallToken != old.recallToken) {
+            val n = actors.size
+            actors.forEachIndexed { i, a -> a.brain.recall((i + 1f) / (n + 1f)) }
+            positionAll()
+        }
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.munish.batterybuddy.action.STOP"
+        private const val CHANNEL_ID = "pet"
+        private const val NOTIFICATION_ID = 7
+
+        /** Starts the overlay. Returns false if the system refused (for example from background). */
+        fun start(context: Context): Boolean {
+            if (!Settings.canDrawOverlays(context)) return false
+            return try {
+                ContextCompat.startForegroundService(context, Intent(context, PetOverlayService::class.java))
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        fun stop(context: Context) {
+            try {
+                context.stopService(Intent(context, PetOverlayService::class.java))
+            } catch (e: Exception) {
+            }
+        }
+    }
+}

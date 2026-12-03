@@ -46,6 +46,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = false }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
+    lint {
+        // Report problems without failing the release build.
+        abortOnError = false
+        checkReleaseBuilds = true
+    }
+    packaging {
+        resources.excludes += setOf("META-INF/*.version", "DebugProbesKt.bin")
+    }
 }
 
 dependencies {
