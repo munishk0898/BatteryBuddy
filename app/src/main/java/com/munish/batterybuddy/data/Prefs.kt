@@ -13,6 +13,7 @@ enum class BadgeStyle(val label: String) {
 }
 
 enum class BadgePosition(val label: String) {
+    STATUS_BAR("Status bar (next to battery)"),
     FOLLOW("Follow first pet"),
     TOP_LEFT("Top left"),
     TOP_RIGHT("Top right"),
@@ -43,7 +44,11 @@ data class PetSettings(
     val startOnBoot: Boolean = true,
     val badgeOn: Boolean = false,
     val badgeStyle: BadgeStyle = BadgeStyle.CLASSIC,
-    val badgePos: BadgePosition = BadgePosition.FOLLOW,
+    val badgePos: BadgePosition = BadgePosition.STATUS_BAR,
+    /** Status bar mode: distance of the badge's right edge from the screen's right edge, in dp. */
+    val badgeOffsetDp: Int = 66,
+    /** Status bar mode: badge height as a fraction of the status bar height. */
+    val badgeSize: Float = 0.7f,
     val theme: AppTheme = AppTheme.SYSTEM,
     val dynamicColor: Boolean = false,
     val onboarded: Boolean = false,
@@ -80,6 +85,9 @@ object Prefs {
     const val BADGE_ON = "badge_on"
     const val BADGE_STYLE = "badge_style"
     const val BADGE_POS = "badge_pos"
+    const val BADGE_OFFSET = "badge_offset_dp"
+    const val BADGE_SIZE = "badge_size"
+    private const val MIGRATED_STATUS_BAR = "migrated_status_bar"
     const val THEME = "theme"
     const val DYNAMIC = "dynamic_color"
     const val ONBOARDED = "onboarded"
@@ -114,6 +122,8 @@ object Prefs {
             badgeOn = p.getBoolean(BADGE_ON, d.badgeOn),
             badgeStyle = enumOr(p.getString(BADGE_STYLE, null), d.badgeStyle),
             badgePos = enumOr(p.getString(BADGE_POS, null), d.badgePos),
+            badgeOffsetDp = p.getInt(BADGE_OFFSET, d.badgeOffsetDp).coerceIn(0, 200),
+            badgeSize = p.getFloat(BADGE_SIZE, d.badgeSize).coerceIn(0.5f, 1f),
             theme = enumOr(p.getString(THEME, null), d.theme),
             dynamicColor = p.getBoolean(DYNAMIC, d.dynamicColor),
             onboarded = p.getBoolean(ONBOARDED, d.onboarded),
@@ -124,6 +134,21 @@ object Prefs {
     fun edit(context: Context, block: SharedPreferences.Editor.() -> Unit) {
         val e = sp(context).edit()
         e.block()
+        e.apply()
+    }
+
+    /**
+     * One-time move of users who had the badge following the pet to the new status bar position.
+     * Safe to call often; it only acts once.
+     */
+    fun migrate(context: Context) {
+        val p = sp(context)
+        if (p.getBoolean(MIGRATED_STATUS_BAR, false)) return
+        val e = p.edit()
+        if (p.getString(BADGE_POS, null) == BadgePosition.FOLLOW.name) {
+            e.putString(BADGE_POS, BadgePosition.STATUS_BAR.name)
+        }
+        e.putBoolean(MIGRATED_STATUS_BAR, true)
         e.apply()
     }
 

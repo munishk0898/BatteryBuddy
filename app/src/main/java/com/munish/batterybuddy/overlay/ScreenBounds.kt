@@ -22,6 +22,9 @@ class ScreenBounds {
         private set
     var insetBottom = 0
         private set
+    /** Status bar height in px, even while the bar is hidden. Falls back to 24dp. */
+    var statusBarHeight = 0
+        private set
 
     val isLandscape: Boolean get() = width > height
 
@@ -39,6 +42,7 @@ class ScreenBounds {
             insetRight = nav.right
             insetBottom = nav.bottom
             insetTop = status.top
+            statusBarHeight = status.top
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -49,6 +53,7 @@ class ScreenBounds {
             val navH = dimen(context, "navigation_bar_height")
             val statusH = dimen(context, "status_bar_height")
             insetTop = statusH
+            statusBarHeight = statusH
             val landscape = res.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             @Suppress("DEPRECATION")
             val rotation = wm.defaultDisplay.rotation
@@ -67,6 +72,13 @@ class ScreenBounds {
                 insetRight = 0
                 insetLeft = 0
             }
+        }
+        fallbackStatusBar(context)
+    }
+
+    private fun fallbackStatusBar(context: Context) {
+        if (statusBarHeight <= 0) {
+            statusBarHeight = (24f * context.resources.displayMetrics.density).toInt()
         }
     }
 

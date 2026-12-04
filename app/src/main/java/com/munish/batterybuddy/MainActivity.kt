@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Prefs.migrate(this)
         setContent {
             CompositionLocalProvider(LocalResumed provides resumed.value) {
                 BuddyApp(resumeCount.intValue, onDarkChanged = ::applySystemBars)

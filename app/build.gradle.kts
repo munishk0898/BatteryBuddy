@@ -12,8 +12,8 @@ android {
         applicationId = "com.munish.batterybuddy"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         // English only; drops library translations to keep the APK small.
         resourceConfigurations += "en"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

@@ -21,12 +21,23 @@ and lies down with a "FEED ME" sign when it is nearly empty.
   - Below 10%: lies down with a "FEED ME" sign
   - Phone above 45 °C: sweat drops
   - Battery saver on: wears a nightcap
-- Optional battery badge with five styles (classic face, face fill, mini pet, heart, minimal dot) that can follow the pet or sit in a corner.
+- Optional battery badge with five styles (classic face, face fill, mini pet, heart, minimal dot). See [Battery badge](#battery-badge).
 - Up to three pets, four sizes, speed, opacity and frame rate settings.
 - Ghost mode, so touches pass straight through the pet.
 - **Quick Settings tile** to show or hide the pet with one tap. On Android 13 and newer the app can add it for you; on older versions, edit your Quick Settings and drag the BatteryBuddy tile in.
 - Hide in landscape and start on boot (both on by default), and a "Bring pet back on screen" button.
 - Themes: System, Sunny Charge, Mint Pixel and Night Arcade, plus wallpaper colours on Android 12 and newer.
+
+## Battery badge
+
+Turn it on in the **Badge** tab. By default it sits **in the status bar, next to your battery icon**.
+
+- Android doesn't let apps replace the real battery icon, so the badge sits beside it.
+  Use **Distance from right edge** to line it up with your battery icon and percentage, and **Size** to match the status bar.
+- It hides by itself when an app goes fullscreen (videos, games), and in landscape if "Hide in landscape" is on.
+- It never takes touches, so pulling down the notification shade works as normal.
+- Other positions are still available: follow the first pet, or any screen corner.
+- Colours: green above 50%, yellow from 20% to 50%, red below 20%.
 
 ## Privacy
 

@@ -67,7 +67,10 @@ fun <T> ChipGroup(options: List<T>, selected: T, label: (T) -> String, onSelect:
     }
 }
 
-/** Slider that only writes its value when the user lets go. */
+/**
+ * Slider that writes its value when the user lets go, or on every change when [live] is true
+ * (used for on-screen placement that should follow the finger).
+ */
 @Composable
 fun CommitSlider(
     title: String,
@@ -75,6 +78,7 @@ fun CommitSlider(
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
     valueText: (Float) -> String,
+    live: Boolean = false,
     onCommit: (Float) -> Unit,
 ) {
     var local by remember(value) { mutableFloatStateOf(value) }
@@ -85,7 +89,10 @@ fun CommitSlider(
         }
         Slider(
             value = local,
-            onValueChange = { local = it },
+            onValueChange = {
+                local = it
+                if (live) onCommit(it)
+            },
             valueRange = range,
             steps = steps,
             onValueChangeFinished = { onCommit(local) },

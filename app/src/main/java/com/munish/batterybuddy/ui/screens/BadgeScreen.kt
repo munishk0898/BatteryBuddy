@@ -28,6 +28,8 @@ import com.munish.batterybuddy.data.PetSettings
 import com.munish.batterybuddy.data.Prefs
 import com.munish.batterybuddy.ui.BadgePreview
 import com.munish.batterybuddy.ui.rememberBatteryState
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun BadgeScreen(settings: PetSettings, modifier: Modifier = Modifier) {
@@ -76,6 +78,33 @@ fun BadgeScreen(settings: PetSettings, modifier: Modifier = Modifier) {
         SectionCard("Position") {
             ChipGroup(BadgePosition.entries.toList(), settings.badgePos, { it.label }) { pos ->
                 Prefs.edit(context) { putString(Prefs.BADGE_POS, pos.name) }
+            }
+            if (settings.badgePos == BadgePosition.STATUS_BAR) {
+                Text(
+                    "Android doesn't let apps replace the real battery icon, so the badge sits beside it. " +
+                        "Slide it to line up with your battery icon.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CommitSlider(
+                    "Distance from right edge", settings.badgeOffsetDp.toFloat(), 0f..200f, 99,
+                    { "${it.roundToInt()} dp" }, live = true,
+                ) { v ->
+                    val dp = (v / 2f).roundToInt() * 2
+                    if (dp != settings.badgeOffsetDp) Prefs.edit(context) { putInt(Prefs.BADGE_OFFSET, dp) }
+                }
+                CommitSlider(
+                    "Size", settings.badgeSize, 0.5f..1f, 9,
+                    { "${(it * 100).roundToInt()}% of status bar" }, live = true,
+                ) { v ->
+                    if (abs(v - settings.badgeSize) > 0.001f) Prefs.edit(context) { putFloat(Prefs.BADGE_SIZE, v) }
+                }
+                Text(
+                    "It hides on its own when an app goes fullscreen. The previews above show the style; " +
+                        "on screen the badge is scaled to your status bar.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Text(
                 "Green above 50%, yellow from 20% to 50%, red below 20%.",

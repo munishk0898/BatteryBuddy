@@ -23,6 +23,7 @@ import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -41,6 +42,7 @@ import com.munish.batterybuddy.pet.PetRenderer
 import com.munish.batterybuddy.pet.SpriteCache
 import com.munish.batterybuddy.pet.SpriteSheet
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -66,6 +68,8 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
     private var badge: BadgeView? = null
     private var badgeLp: WindowManager.LayoutParams? = null
     private var badgeAttached = false
+    private var probe: View? = null
+    private var statusBarVisible = true
 
     private val bounds = ScreenBounds()
     private var battery = BatteryState()
@@ -222,6 +226,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         wm = windowCtx.getSystemService(WindowManager::class.java) ?: return false
         if (windowCtx !== this) windowCtx.registerComponentCallbacks(windowCallbacks)
 
+        Prefs.migrate(this)
         sp = Prefs.sp(this)
         settings = Prefs.read(sp)
         sp.registerOnSharedPreferenceChangeListener(this)
@@ -307,6 +312,9 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             applySize()
         } else {
             applyBounds()
+            // Status bar height can change with rotation.
+            resizeBadge()
+            positionBadge()
         }
         applyVisibility()
     }
@@ -350,7 +358,11 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         return min(settings.opacity, cap)
     }
 
-    private fun badgeAlpha(): Float = min(settings.opacity, 0.5f)
+    /**
+     * Status bar mode uses full opacity: it only covers the status bar row, where touches go to the
+     * system status bar window above it. Elsewhere the badge may overlap app content, so cap it.
+     */
+    private fun badgeAlpha(): Float = if (isStatusBarMode()) 1f else min(settings.opacity, 0.5f)
 
     private fun newLayoutParams(w: Int, h: Int, flags: Int, alpha: Float): WindowManager.LayoutParams {
         val lp = WindowManager.LayoutParams(
@@ -498,18 +510,28 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         hidden = shouldHide
         if (shouldHide) {
             detachPets()
-            detachBadge()
             stopTicking()
         } else {
             attachPets()
-            attachBadge()
             startTicking()
         }
+        syncBadge()
     }
 
     // ---- Badge -------------------------------------------------------------------------------
 
-    private fun badgeUnit(): Float = 1.6f * windowCtx.resources.displayMetrics.density
+    private fun isStatusBarMode(): Boolean = settings.badgePos == BadgePosition.STATUS_BAR
+
+    /**
+     * Size of one badge pixel. In status bar mode the badge is scaled to a fraction of the status
+     * bar height, using a whole-pixel scale where it is big enough to matter.
+     */
+    private fun badgeUnit(): Float {
+        if (!isStatusBarMode()) return 1.6f * windowCtx.resources.displayMetrics.density
+        val target = bounds.statusBarHeight * settings.badgeSize
+        val raw = target / BadgeRenderer.height(settings.badgeStyle)
+        return if (raw >= 2f) floor(raw) else raw
+    }
 
     private fun rebuildBadge() {
         removeBadge()
@@ -518,15 +540,24 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         v.style = settings.badgeStyle
         v.battery = battery
         v.sheet = sheet
-        v.unit = badgeUnit()
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        badgeLp = newLayoutParams(v.widthPx, v.heightPx, flags, badgeAlpha())
+        val lp = newLayoutParams(1, 1, flags, badgeAlpha())
+        if (isStatusBarMode()) lp.gravity = Gravity.TOP or Gravity.END
         badge = v
+        badgeLp = lp
+        resizeBadge()
         positionBadge()
-        if (!hidden) attachBadge()
+        if (isStatusBarMode()) attachProbe()
+        syncBadge()
+    }
+
+    /** Shows the badge unless everything is hidden or, in status bar mode, the status bar is hidden. */
+    private fun syncBadge() {
+        val want = badge != null && !hidden && (!isStatusBarMode() || statusBarVisible)
+        if (want) attachBadge() else detachBadge()
     }
 
     private fun attachBadge() {
@@ -550,6 +581,7 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
 
     private fun removeBadge() {
         detachBadge()
+        detachProbe()
         badge = null
         badgeLp = null
     }
@@ -559,7 +591,15 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         val lp = badgeLp ?: return
         v.unit = badgeUnit()
         val w = v.widthPx
-        val h = v.heightPx
+        val h: Int
+        if (isStatusBarMode()) {
+            // The window spans the status bar height; the pill is centred inside it.
+            h = maxOf(1, bounds.statusBarHeight)
+            v.offsetY = floor((h - BadgeRenderer.height(v.style) * v.unit) / 2f).coerceAtLeast(0f)
+        } else {
+            h = v.heightPx
+            v.offsetY = 0f
+        }
         if (w != lp.width || h != lp.height) {
             lp.width = w
             lp.height = h
@@ -572,12 +612,23 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
         val v = badge ?: return
         val lp = badgeLp ?: return
         val density = windowCtx.resources.displayMetrics.density
+        if (isStatusBarMode()) {
+            // Gravity is TOP|END, so x is the gap between the badge and the right edge.
+            val nx = (settings.badgeOffsetDp * density).roundToInt()
+            if (nx != lp.x || lp.y != 0) {
+                lp.x = nx
+                lp.y = 0
+                if (badgeAttached) updateLayout(v, lp)
+            }
+            return
+        }
         val margin = (8 * density).roundToInt()
         val w = lp.width
         val h = lp.height
         var nx: Int
         var ny: Int
         when (settings.badgePos) {
+            BadgePosition.STATUS_BAR -> return
             BadgePosition.FOLLOW -> {
                 val a = actors.firstOrNull() ?: return
                 nx = a.lp.x + cellPx / 2 - w / 2
@@ -607,6 +658,61 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             lp.y = ny
             if (badgeAttached) updateLayout(v, lp)
         }
+    }
+
+    // ---- Status bar visibility probe ----------------------------------------------------------
+
+    /**
+     * A 1px wide, fully transparent, untouchable window whose only job is to hear whether the
+     * status bar is showing, so the status bar badge can hide during fullscreen video and games.
+     * Alpha 0 keeps it out of Android 12's touch occlusion checks.
+     */
+    private fun attachProbe() {
+        if (probe != null) return
+        val v = View(windowCtx)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            v.setOnApplyWindowInsetsListener { _, insets ->
+                onStatusBarVisibility(insets.isVisible(WindowInsets.Type.statusBars()))
+                insets
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            v.setOnSystemUiVisibilityChangeListener { vis ->
+                onStatusBarVisibility((vis and View.SYSTEM_UI_FLAG_FULLSCREEN) == 0)
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            1,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.alpha = 0f
+        lp.title = "BatteryBuddy probe"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) lp.fitInsetsTypes = 0
+        try {
+            wm.addView(v, lp)
+            probe = v
+        } catch (e: Exception) {
+            probe = null
+        }
+    }
+
+    private fun detachProbe() {
+        val v = probe ?: return
+        try { wm.removeViewImmediate(v) } catch (e: Exception) { }
+        probe = null
+        statusBarVisible = true
+    }
+
+    private fun onStatusBarVisibility(visible: Boolean) {
+        if (visible == statusBarVisible) return
+        statusBarVisible = visible
+        syncBadge()
     }
 
     // ---- Battery -----------------------------------------------------------------------------
@@ -774,8 +880,12 @@ class PetOverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeL
             stopTicking()
             startTicking()
         }
-        if (s.badgeOn != old.badgeOn || s.badgeStyle != old.badgeStyle) rebuildBadge()
-        if (s.badgePos != old.badgePos) positionBadge()
+        if (s.badgeOn != old.badgeOn || s.badgeStyle != old.badgeStyle || s.badgePos != old.badgePos) {
+            rebuildBadge()
+        } else if (s.badgeOffsetDp != old.badgeOffsetDp || s.badgeSize != old.badgeSize) {
+            resizeBadge()
+            positionBadge()
+        }
         if (s.hideLandscape != old.hideLandscape) applyVisibility()
         if (s.recallToken != old.recallToken) {
             val n = actors.size
